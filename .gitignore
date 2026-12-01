@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# next
+.next/
+out/
+next-env.d.ts
+.vercel
+
+# environment — only the safe template is committed
+.env*
+!.env.example
+
+# runtime uploads (use object storage in production)
+public/uploads/*
+!public/uploads/.gitkeep
+!public/uploads/proofs/
+!public/uploads/proofs/.gitkeep
+
+# logs & builds
+*.log
+npm-debug.log*
+/build
+dist/
+coverage/
+
+# misc
+.DS_Store
+*.pem
+tsconfig.tsbuildinfo

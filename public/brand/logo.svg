@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 200" width="780" height="200" role="img" aria-label="DanielsMrP Tech-Knowledge">
+  <defs>
+    <linearGradient id="dCyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#34C6F4"/>
+      <stop offset="1" stop-color="#0FA8E0"/>
+    </linearGradient>
+    <linearGradient id="dBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0B4BC8"/>
+      <stop offset="1" stop-color="#1268E8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- red ring -->
+  <circle cx="100" cy="100" r="88" fill="none" stroke="#E5242A" stroke-width="11"/>
+
+  <!-- layered D monogram -->
+  <g>
+    <path d="M62 44h26c34 0 56 22 56 56s-22 56-56 56H62V44Z" fill="#0A1A3C"/>
+    <path d="M78 58h24c26 0 44 17 44 42s-18 42-44 42H78V58Z" fill="url(#dBlue)"/>
+    <path d="M96 70h20c19 0 32 12 32 30s-13 30-32 30H96V70Z" fill="url(#dCyan)"/>
+    <rect x="56" y="120" width="86" height="4" rx="2" fill="#DCE7F7" opacity="0.85"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="214" y="118" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="88" font-weight="800" letter-spacing="-3">
+    <tspan fill="#0A1A3C">Daniels</tspan><tspan fill="#0B5CE0">MrP</tspan>
+  </text>
+
+  <!-- descriptor -->
+  <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="27" letter-spacing="6" fill="#0A1A3C">
+    <text x="230" y="166">Tech-Knowledge</text>
+  </g>
+  <path d="M214 158h12" stroke="#0A1A3C" stroke-width="3" stroke-linecap="round"/>
+  <path d="M600 158h54" stroke="#0A1A3C" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="664" cy="158" r="7" fill="#0B5CE0"/>
+</svg>
