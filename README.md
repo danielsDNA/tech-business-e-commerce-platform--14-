@@ -6,6 +6,10 @@ Every public page is driven by the database, and the owner manages products, cat
 
 > **Design language:** the official DanielsMrP palette (logo red ring `#E5242A`, navy `#0A1A3C`, brand blue `#0B5CE0`, cyan `#22B8F0`) on a midnight canvas, with signature outlined "cross" cards, an overlapping-disc hero panel, glassmorphism, editorial typography, GSAP scroll choreography and a marquee ticker. Three switchable visual templates are included.
 
+## Deployment status
+
+**Vercel/Supabase deployment is pending:** the build needs database settings. No Supabase data has been changed and the app has not been deployed. Follow §13 to configure the required environment variables, apply the schema to staging, and test before production.
+
 ### Email delivery (Resend)
 Transactional email is handled by [Resend](https://resend.com) in `src/lib/email.ts`. Four flows ship today:
 
@@ -118,7 +122,7 @@ MIT License notices are kept at the top of each adapted file. Additional in-hous
 * **scrypt** password hashing (Node crypto) + database-backed server sessions
 * Server Actions for administration, Route Handlers for public write/read APIs
 
-The project uses a **portable PostgreSQL** database layer (`DATABASE_URL`), so it runs equally well on local PostgreSQL, **Supabase**, Neon, Railway, RDS or any managed Postgres. No vendor-specific SQL is used. See §9 for Supabase and other-database instructions.
+The project uses a **portable PostgreSQL** database layer (`DATABASE_URL`), so it runs equally well on local PostgreSQL, **Supabase**, Neon, Railway, RDS or any managed Postgres. Supabase-specific integration is limited to optional file storage. See §10 for Supabase and other-database instructions.
 
 ---
 
@@ -128,9 +132,10 @@ The project uses a **portable PostgreSQL** database layer (`DATABASE_URL`), so i
 # 1. Install dependencies
 npm install
 
-# 2. Copy the environment template, then set DATABASE_URL and ADMIN_PASSWORD
-cp .env.example .env.local
-# On Windows PowerShell use: Copy-Item .env.example .env.local
+# 2. Copy the guide template to an ignored local file, then set DATABASE_URL
+#    and ADMIN_PASSWORD. Use either .env or .env.local.
+cp .env.example .env
+# On Windows PowerShell use: Copy-Item .env.example .env
 
 # 3. Create the local schema
 npx drizzle-kit push
@@ -181,13 +186,13 @@ There is **no public registration**. Sessions are stored in `admin_sessions`, ex
 
 ## 5. Environment variables
 
-A fully documented template is committed as **`.env.example`**. Copy it and fill in real values:
+A variable guide is committed as **`.env.example`**. It contains no API keys or production credentials. Copy it to the ignored `.env` or `.env.local` file for local development:
 
 ```bash
-cp .env.example .env.local
+cp .env.example .env
 ```
 
-On Windows PowerShell use `Copy-Item .env.example .env.local`. Set real values in `.env.local` locally or in the relevant Vercel environment; never put credentials in `.env.example`.
+On Windows PowerShell use `Copy-Item .env.example .env`. Next.js and `drizzle.config.ts` read `.env` and `.env.local`. Put real local values only in that ignored copy; for deployment, add them in Vercel **Project → Settings → Environment Variables**. Never commit `.env` or `.env.local`.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
@@ -201,9 +206,14 @@ On Windows PowerShell use `Copy-Item .env.example .env.local`. Set real values i
 | `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` | optional | Google Search Console HTML-tag verification token |
 | `NEXT_PUBLIC_ENABLE_VERCEL_ANALYTICS` | optional | Set `true` to load Vercel Web Analytics |
 | `NEXT_PUBLIC_ENABLE_VERCEL_SPEED_INSIGHTS` | optional | Set `true` to load Vercel Speed Insights |
+| `RESEND_API_KEY` | optional | Resend API key for transactional email |
+| `ADMIN_SESSION_SECRET` | recommended | HMAC-signs administrator session cookies |
+| `NEXT_PUBLIC_PUBLIC_URL`, `NEXT_PUBLIC_API_URL` | yes in hosted environments | Public site and API base URLs for the current environment |
+| `UPLOAD_DRIVER` | yes on Vercel | Set to `supabase`; local disk is not persistent in production |
+| `COOKIE_SECURE` | yes in production | Set to `true` for HTTPS session cookies |
 | `PAYMENT_WEBHOOK_SECRET` | optional | HMAC secret for `/api/payments/webhook`; endpoint returns 503 until set |
 
-The checked-in `.env.example` contains placeholders and safe local-only defaults. `.env.local` and all other `.env*` files are ignored by Git except `.env.example`.
+`DATABASE_URL` must be set before the production build can collect page data. `.env` and `.env.local` are ignored by Git; only `.env.example` is committed.
 
 ---
 
@@ -378,7 +388,7 @@ The webhook implementation already verifies signatures, compares amounts and wri
 
 ## 10. Using Supabase (or another database)
 
-The application only needs a PostgreSQL connection string — no Supabase-specific code is required.
+The database uses a portable PostgreSQL connection string. Optional Supabase-specific code is used for persistent file storage on Vercel.
 
 ### Supabase (staging first, then production)
 Create separate Supabase projects for staging and production so Vercel Preview deployments and test data cannot modify production data. Choose a region near the Vercel deployment region.
@@ -395,7 +405,7 @@ Create separate Supabase projects for staging and production so Vercel Preview d
 6. Supabase Storage buckets are created by migration `0002`. Set `UPLOAD_DRIVER=supabase`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` in Vercel. Public marketing images go to `brand-assets`; payment proofs remain in the private `payment-proofs` bucket and are signed for administrators. Keep the service role key server-only.
 
 ### Neon / Railway / RDS / Azure
-Change `DATABASE_URL` only. For Drizzle commands, set `MIGRATION_DATABASE_URL` (or `DATABASE_URL`); `drizzle.config.ts` reads `.env.local` for local development.
+Change `DATABASE_URL` only. For Drizzle commands, set `MIGRATION_DATABASE_URL` (or `DATABASE_URL`); `drizzle.config.ts` reads `.env` and `.env.local` for local development.
 
 ### Backups
 ```bash
@@ -460,16 +470,15 @@ scripts/seed.mjs                # Idempotent seed data
 ## 13. Production setup (step by step)
 
 ### 13.1 Database
-1. Create a PostgreSQL database (Supabase, Neon, RDS or Railway). Use the **pooled** connection string for serverless hosts.
-2. Set `DATABASE_URL` in your host's environment settings. Never commit it.
-3. Apply the schema from your machine or CI, pointed at production:
+1. Create separate staging and production databases; use staging for tests and previews.
+2. Set `DATABASE_URL` to the runtime pooler URL and `MIGRATION_DATABASE_URL` to a direct/session-pooler URL. Never commit either value.
+3. Apply the committed SQL files in order to a new database. For existing production data, take a backup and review migrations first; do not use `drizzle-kit push` or reset production.
    ```bash
-   DATABASE_URL="postgresql://…" npx drizzle-kit push
-   # or, with committed migrations:
-   DATABASE_URL="postgresql://…" npx drizzle-kit migrate
+   # For local development only:
+   npx drizzle-kit push
    ```
-4. Seed the administrator and starter content: `DATABASE_URL="…" node scripts/seed.mjs`.
-5. Schedule `pg_dump` (see §10) and test one restore into a staging database.
+4. Use `node scripts/seed.mjs` only against local or staging databases; it adds sample records. For a fresh production database, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in Vercel and let the first admin login bootstrap the account.
+5. Schedule `pg_dump` (see §10) and test one restore into staging before production launch.
 
 ### 13.2 Email (Resend)
 1. Create a Resend account and an API key; add `RESEND_API_KEY` to production env vars.
@@ -513,6 +522,7 @@ Set `NEXT_PUBLIC_ANALYTICS_REQUIRE_CONSENT=true` to delay every provider until t
 | `DATABASE_URL` | yes | Supabase transaction-pooler connection string |
 | `MIGRATION_DATABASE_URL` | yes for schema commands | Supabase direct/session-pooler connection string |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | yes | initial admin; password must be unique and at least 12 characters |
+| `ADMIN_SESSION_SECRET` | recommended | HMAC-signs admin session cookies; generate a random secret |
 | `COOKIE_SECURE` | yes (`true`) | forces HTTPS-only session cookies |
 | `UPLOAD_DRIVER` | yes (`supabase`) | disables ephemeral local-disk uploads in production |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | yes for uploads | private server-side Supabase Storage access |
@@ -523,6 +533,26 @@ Set `NEXT_PUBLIC_ANALYTICS_REQUIRE_CONSENT=true` to delay every provider until t
 | `PAYMENT_WEBHOOK_SECRET` | only for card gateway | HMAC secret for `/api/payments/webhook` |
 
 Rotate `ADMIN_PASSWORD` and `PAYMENT_WEBHOOK_SECRET` if they have ever been shared in a chat or commit.
+
+#### Where to get and set each value
+
+| Value | Where to get it | Where to set it |
+| --- | --- | --- |
+| `DATABASE_URL` | Supabase **Project Settings → Database → Connection string → Transaction pooler** | Vercel **Project → Settings → Environment Variables** for Preview and Production; use the matching database for each |
+| `MIGRATION_DATABASE_URL` | Supabase **Project Settings → Database → Connection string → Direct connection** or Session pooler | Local ignored `.env`/`.env.local` while running Drizzle; add to Vercel only if migrations run from Vercel CI |
+| `SUPABASE_URL` | Supabase **Project Settings → API → Project URL** | Vercel Preview and Production settings |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase **Project Settings → API → API Keys → service_role/secret key** | Vercel Preview and Production settings only; never use a `NEXT_PUBLIC_` name or expose it to browser code |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Choose the administrator login; password must be unique and at least 12 characters | Vercel settings for each environment; on a fresh database these bootstrap the admin at first login |
+| `ADMIN_SESSION_SECRET` | Generate locally with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` | Vercel settings for Preview and Production; use a different random value per environment |
+| `RESEND_API_KEY` | Resend dashboard → **API Keys** | Vercel settings only if email delivery is enabled; configure a verified `RESEND_FROM_EMAIL` too |
+| `RESEND_FROM_EMAIL` | Resend dashboard → **Domains**; use an address on a verified domain | Vercel settings if email delivery is enabled |
+| `NEXT_PUBLIC_PUBLIC_URL`, `NEXT_PUBLIC_API_URL` | The site’s Vercel deployment domain and its `/api` URL | Vercel settings, using the matching Preview/Production domain |
+| `UPLOAD_DRIVER`, `COOKIE_SECURE` | Set `supabase` and `true` for hosted production | Vercel settings for Preview and Production |
+| `NEXT_PUBLIC_GOOGLE_ANALYTICS_ID` | Google Analytics → **Admin → Data streams → Web → Measurement ID** | Vercel settings; redeploy after changing |
+| `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` | Google Search Console → add a URL-prefix property → HTML tag verification token | Vercel settings; redeploy after changing. Alternatively verify a Domain property with a DNS TXT record and no app key |
+| `PAYMENT_WEBHOOK_SECRET` | Generate a private random secret and use the same value in the payment provider webhook configuration | Vercel Production only if the payment webhook is enabled |
+
+`@vercel/analytics` and `@vercel/speed-insights` do not need API keys: enable each in the Vercel project dashboard and set its corresponding `NEXT_PUBLIC_ENABLE_VERCEL_*` flag. Keep Preview connected to staging, never production data. `.env.example` documents variable names but has blank credential fields; put actual local test values only in `.env` or `.env.local`, which Git ignores.
 
 ### 13.4 Hosting (Vercel)
 1. Import the private GitHub repository into Vercel with the **Next.js** framework preset.
