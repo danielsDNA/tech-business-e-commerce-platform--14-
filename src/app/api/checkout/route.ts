@@ -172,7 +172,7 @@ export async function POST(request: Request) {
     ].join("\n");
 
     // Email is best-effort: a provider failure never blocks the order.
-    await Promise.allSettled([
+    const emailResults = await Promise.allSettled([
       sendOrderConfirmation({
         reference: result.reference,
         customerName: data.customerName,
@@ -203,6 +203,12 @@ export async function POST(request: Request) {
         channel: data.channel,
       }),
     ]);
+    emailResults.forEach((result) => {
+      if (result.status === "rejected") console.error("[checkout] Order email failed:", result.reason);
+      else if (!result.value.sent && result.value.skipped !== "disabled" && result.value.skipped !== "no-email" && result.value.skipped !== "no-customer-email") {
+        console.error("[checkout] Order email was not sent:", result.value.error ?? result.value.skipped ?? "unknown error");
+      }
+    });
 
     return Response.json({
       ok: true,

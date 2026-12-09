@@ -8,11 +8,13 @@ export function ImageField({
   label,
   defaultValue = "",
   help,
+  onValueChange,
 }: {
   name: string;
   label: string;
   defaultValue?: string;
   help?: string;
+  onValueChange?: (value: string) => void;
 }) {
   const [value, setValue] = useState(defaultValue);
   const [pending, setPending] = useState(false);
@@ -32,6 +34,7 @@ export function ImageField({
         return;
       }
       setValue(data.url);
+      onValueChange?.(data.url);
     } catch {
       setError("Upload failed. Paste an image URL instead.");
     } finally {
@@ -47,7 +50,10 @@ export function ImageField({
           id={`field-${name}`}
           name={name}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => {
+            setValue(event.target.value);
+            onValueChange?.(event.target.value);
+          }}
           className="input"
           placeholder="https://… or upload"
         />
@@ -75,7 +81,7 @@ export function ImageField({
         <div className="mt-2 flex items-center gap-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={value} alt="" className="h-14 w-20 rounded-lg border border-line object-cover" />
-          <button type="button" onClick={() => setValue("")} className="text-[11px] text-muted hover:text-danger">
+          <button type="button" onClick={() => { setValue(""); onValueChange?.(""); }} className="text-[11px] text-muted hover:text-danger">
             Remove
           </button>
         </div>

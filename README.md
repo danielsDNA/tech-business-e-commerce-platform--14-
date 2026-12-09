@@ -105,6 +105,12 @@ MIT License notices are kept at the top of each adapted file. Additional in-hous
 * Overview with verified revenue vs outstanding value, orders, stock value, low-stock list, best sellers, latest requests.
 * Generic CRUD for **products, categories, services, projects, testimonials, service requests, messages, customers** with search, publish flags, image upload, delete confirmation.
 * **Orders**: filter, inspect items and history, update fulfilment/payment status, internal notes, "mark paid & processing", automatic restock on cancellation.
+* **Client follow-up**: reply to inquiries and service requests by email, with a saved reply history.
+* **Quotations**: create manually or from a request/inquiry, edit line items and totals, download a designed PDF, or email the PDF to the client.
+* **Training**: register learners manually, mark completion, and issue downloadable themed certificates.
+* **Design studio**: three reusable themes (Elegant Minimal, Modern Corporate, Luxury Creative), editable typography/colours/layout/images, live preview, saved templates, PNG/JPG/PDF export.
+* **Gallery**: upload photos, optionally caption them, and reorder the public gallery.
+* **Email campaigns**: preview a designed email, explicitly confirm broadcasts to active subscribers, and provide an unsubscribe confirmation link. Campaign delivery is tracked per subscriber to avoid re-sending successful deliveries when retrying failures.
 * **Content editor**: brand & contacts, display currency + exchange rate, social links (only configured networks render), announcement bar, hero copy, owner portrait, advertisement banner, background image/video, all homepage headings, process steps, statistics, about page, SEO, design template, store/payment settings.
 * **Security**: change password, security posture checklist.
 * No public admin link anywhere on the public site (documented below).
@@ -207,6 +213,8 @@ On Windows PowerShell use `Copy-Item .env.example .env`. Next.js and `drizzle.co
 | `NEXT_PUBLIC_ENABLE_VERCEL_ANALYTICS` | optional | Set `true` to load Vercel Web Analytics |
 | `NEXT_PUBLIC_ENABLE_VERCEL_SPEED_INSIGHTS` | optional | Set `true` to load Vercel Speed Insights |
 | `RESEND_API_KEY` | optional | Resend API key for transactional email |
+| `ORDERS_NOTIFY_EMAIL`, `INQUIRY_NOTIFY_EMAIL` | optional | Owner inbox overrides for new order and inquiry alerts |
+| `REQUESTS_NOTIFY_EMAIL`, `TRAINING_NOTIFY_EMAIL` | optional | Owner inbox overrides for service request and training registration alerts |
 | `ADMIN_SESSION_SECRET` | recommended | HMAC-signs administrator session cookies |
 | `NEXT_PUBLIC_PUBLIC_URL`, `NEXT_PUBLIC_API_URL` | yes in hosted environments | Public site and API base URLs for the current environment |
 | `UPLOAD_DRIVER` | yes on Vercel | Set to `supabase`; local disk is not persistent in production |
@@ -247,6 +255,8 @@ The repository ships reviewable SQL migrations in `drizzle/`:
 | `drizzle/0000_ordinary_millenium_guard.sql` | Complete schema: tables, foreign keys, indexes, constraints |
 | `drizzle/0001_default_data.sql` | Default content (categories, products, services, projects, images, testimonial, FAQ, terms, training, site settings) |
 | `drizzle/0002_auto_seed_rls_storage.sql` | `dmp_ensure_default_data()` (auto seed), Row Level Security on all 22 tables with 32 policies, and Supabase media buckets + policies |
+| `drizzle/20261209164440_admin_workflows.sql` | Quote, reply, certificate, design-template and campaign-delivery tables; subscriber unsubscribe tokens |
+| `drizzle/20261209164651_workflow_constraints.sql` | Reply-target integrity check and service-role-only RLS policies for new private tables |
 | `drizzle/meta/` | Drizzle's migration journal/snapshots |
 
 `0001_default_data.sql` is **idempotent**: every statement is guarded by its natural key (`slug`, `sku`, `question`, `title`, `key`) so re-running it never duplicates rows or overwrites content the owner has already edited. Verified by applying both files to an empty database and re-running the data file: counts stay identical.
@@ -256,6 +266,8 @@ The repository ships reviewable SQL migrations in `drizzle/`:
 psql "$DATABASE_URL" -f drizzle/0000_ordinary_millenium_guard.sql
 psql "$DATABASE_URL" -f drizzle/0001_default_data.sql
 psql "$DATABASE_URL" -f drizzle/0002_auto_seed_rls_storage.sql
+psql "$DATABASE_URL" -f drizzle/20261209164440_admin_workflows.sql
+psql "$DATABASE_URL" -f drizzle/20261209164651_workflow_constraints.sql
 
 # administrator (hashes the password with scrypt)
 ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='a strong password' node scripts/seed.mjs
@@ -286,7 +298,7 @@ npx drizzle-kit push        # fast local/prototype sync
 npx drizzle-kit generate    # writes a new numbered file into drizzle/
 npx drizzle-kit migrate     # applies pending migrations
 ```
-Commit generated migrations to Git for production change control.
+Commit generated migrations to Git for production change control. The two admin workflow migrations above are tracked by Drizzle; apply them to an existing database after `0002_auto_seed_rls_storage.sql`. Do not apply remotely until the target is backed up and confirmed.
 
 ### Everything the default data seeds is editable
 Nothing is hard-coded in the website. Each seeded record maps to a dashboard screen:
@@ -472,7 +484,7 @@ scripts/seed.mjs                # Idempotent seed data
 ### 13.1 Database
 1. Create separate staging and production databases; use staging for tests and previews.
 2. Set `DATABASE_URL` to the runtime pooler URL and `MIGRATION_DATABASE_URL` to a direct/session-pooler URL. Never commit either value.
-3. Apply the committed SQL files in order to a new database. For existing production data, take a backup and review migrations first; do not use `drizzle-kit push` or reset production.
+3. Apply the committed SQL files in order to a new database. For an existing database that already has `0000`–`0002`, apply the two `20261209*_admin_workflows.sql` and `20261209*_workflow_constraints.sql` migrations. Take a backup and review migrations first; do not use `drizzle-kit push` or reset production.
    ```bash
    # For local development only:
    npx drizzle-kit push
@@ -483,8 +495,8 @@ scripts/seed.mjs                # Idempotent seed data
 ### 13.2 Email (Resend)
 1. Create a Resend account and an API key; add `RESEND_API_KEY` to production env vars.
 2. Verify your sending domain (SPF + DKIM records Resend provides), then set `RESEND_FROM_EMAIL` to an address on that domain. Until then `onboarding@resend.dev` only delivers to your own Resend account address.
-3. Set `ORDERS_NOTIFY_EMAIL` and `INQUIRY_NOTIFY_EMAIL`, or fill the notification inbox in **Settings → Email**.
-4. Place a test order and send a test inquiry; confirm both emails arrive and check the Resend dashboard for delivery events.
+3. Set `ORDERS_NOTIFY_EMAIL`, `INQUIRY_NOTIFY_EMAIL`, `REQUESTS_NOTIFY_EMAIL`, and `TRAINING_NOTIFY_EMAIL`, or fill the notification inbox in **Settings → Email**.
+4. Place a test order and submit a test inquiry, service request, and training registration; confirm the client acknowledgements and owner alerts arrive. Campaigns send one email per active subscriber and include an unsubscribe link.
 
 ### 13.2b Analytics and Search Console
 Analytics are optional and are controlled independently by environment variables.

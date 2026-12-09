@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { db } from "@/db";
-import { trainingRegistrations } from "@/db/schema";
+import { trainingCourses, trainingRegistrations } from "@/db/schema";
+import { eq } from "drizzle-orm";
 import { clientKey, rateLimit } from "@/lib/rate-limit";
+import { sendTrainingRegistrationEmails } from "@/lib/email";
 
 const schema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -31,6 +33,9 @@ export async function POST(request: Request) {
   }
 
   try {
+    const course = parsed.data.courseId
+      ? (await db.select({ title: trainingCourses.title }).from(trainingCourses).where(eq(trainingCourses.id, parsed.data.courseId)).limit(1))[0]
+      : undefined;
     await db.insert(trainingRegistrations).values({
       name: parsed.data.name,
       phone: parsed.data.phone,
@@ -40,8 +45,18 @@ export async function POST(request: Request) {
       message: parsed.data.message ?? "",
       status: "new",
     });
+    await sendTrainingRegistrationEmails({
+      name: parsed.data.name,
+      email: parsed.data.email ?? "",
+      phone: parsed.data.phone,
+      courseTitle: course?.title ?? "",
+      mode: parsed.data.mode,
+    }).catch((error) => {
+      console.error("[email] Could not send training registration notices:", error);
+    });
     return Response.json({ ok: true });
-  } catch {
+  } catch (error) {
+    console.error("[training-registration] Could not save registration:", error);
     return Response.json({ ok: false, error: "We could not save your registration. Please WhatsApp us." }, { status: 500 });
   }
 }

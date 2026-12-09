@@ -14,6 +14,7 @@ import {
   Menu,
   MessageCircleQuestion,
   Package,
+  Palette,
   Quote,
   Settings,
   ShoppingCart,
@@ -21,6 +22,9 @@ import {
   Wrench,
   X,
   ExternalLink,
+  FileText,
+  Award,
+  Mail,
 } from "lucide-react";
 import { logoutAction } from "@/lib/auth-actions";
 import { ADMIN_NAV } from "@/lib/admin-config";
@@ -31,6 +35,10 @@ const ICONS: Record<string, typeof LayoutDashboard> = {
   LayoutDashboard,
   ShoppingCart,
   Package,
+  Palette,
+  FileText,
+  Award,
+  Mail,
   FolderTree,
   GraduationCap,
   MessageCircleQuestion,

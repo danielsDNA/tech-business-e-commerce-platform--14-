@@ -3,8 +3,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Plus, Search } from "lucide-react";
 import { ADMIN_RESOURCES } from "@/lib/admin-config";
-import { getEditValues, getFormOptions, listResourceRows, type AdminRow } from "@/lib/admin-queries";
+import { getCustomerReplies, getEditValues, getFormOptions, listResourceRows, type AdminRow } from "@/lib/admin-queries";
 import { ResourceForm } from "@/components/admin/resource-form";
+import { CustomerReplyPanel } from "@/components/admin/customer-reply-panel";
 import { DeleteButton } from "@/components/admin/fields";
 import { deleteResourceAction } from "@/app/control-room/actions";
 import { formatDate, ORDER_STATUS_LABELS } from "@/lib/utils";
@@ -17,7 +18,7 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 type PageProps = {
   params: Promise<{ resource: string }>;
-  searchParams: Promise<{ q?: string; edit?: string; new?: string; saved?: string; deleted?: string; error?: string }>;
+  searchParams: Promise<{ q?: string; edit?: string; new?: string; saved?: string; deleted?: string; error?: string; replied?: string }>;
 };
 
 export default async function AdminResourcePage({ params, searchParams }: PageProps) {
@@ -25,12 +26,15 @@ export default async function AdminResourcePage({ params, searchParams }: PagePr
   const config = ADMIN_RESOURCES[resource];
   if (!config) notFound();
 
-  const { q = "", edit, new: isNew, saved, deleted, error } = await searchParams;
-  const [rows, options, editValues, settings] = await Promise.all([
+  const { q = "", edit, new: isNew, saved, deleted, error, replied } = await searchParams;
+  const [rows, options, editValues, settings, replies] = await Promise.all([
     listResourceRows(resource, q),
     getFormOptions(),
     edit ? getEditValues(resource, edit) : Promise.resolve(null),
     getSettings(),
+    edit && (resource === "messages" || resource === "service-requests")
+      ? getCustomerReplies(resource, edit)
+      : Promise.resolve([]),
   ]);
 
   const showForm = Boolean(isNew || edit);
@@ -66,6 +70,16 @@ export default async function AdminResourcePage({ params, searchParams }: PagePr
       </form>
 
       {showForm ? <ResourceForm resource={config} values={values} options={options} /> : null}
+      {edit && editValues && (resource === "messages" || resource === "service-requests") ? (
+        <CustomerReplyPanel
+          resource={resource}
+          id={edit}
+          email={editValues.email ?? ""}
+          name={editValues.name ?? ""}
+          replies={replies}
+          sent={replied === "1"}
+        />
+      ) : null}
 
       <div className="card overflow-hidden">
         <div className="overflow-x-auto">
@@ -91,6 +105,14 @@ export default async function AdminResourcePage({ params, searchParams }: PagePr
                   })}
                   <td className="px-3 py-2.5">
                     <div className="flex items-center justify-end gap-2">
+                      {resource === "messages" || resource === "service-requests" ? (
+                        <Link
+                          href={`/control-room/quotes/new?sourceType=${resource}&sourceId=${String(row.id)}`}
+                          className="rounded-full border border-line px-2.5 py-1 text-[11px] text-muted transition-colors hover:border-accent hover:text-accent"
+                        >
+                          Quote
+                        </Link>
+                      ) : null}
                       <Link
                         href={`/control-room/${resource}?edit=${String(row.id)}${q ? `&q=${encodeURIComponent(q)}` : ""}`}
                         className="rounded-full border border-line px-2.5 py-1 text-[11px] text-muted transition-colors hover:border-accent hover:text-accent"

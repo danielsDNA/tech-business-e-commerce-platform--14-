@@ -16,6 +16,16 @@ const resend = apiKey ? new Resend(apiKey) : null;
 
 export type EmailResult = { sent: boolean; skipped?: string; error?: string };
 
+function logEmailResults(context: string, results: PromiseSettledResult<EmailResult>[]) {
+  results.forEach((result) => {
+    if (result.status === "rejected") {
+      console.error(`[email] ${context} failed:`, result.reason);
+    } else if (!result.value.sent && result.value.skipped !== "disabled" && result.value.skipped !== "no-email" && result.value.skipped !== "no-customer-email") {
+      console.error(`[email] ${context} was not sent:`, result.value.error ?? result.value.skipped ?? "unknown error");
+    }
+  });
+}
+
 function escapeHtml(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -30,9 +40,10 @@ type SendArgs = {
   html: string;
   replyTo?: string;
   tag?: string;
+  attachments?: { filename: string; content: string }[];
 };
 
-async function send({ to, subject, html, replyTo, tag }: SendArgs): Promise<EmailResult> {
+async function send({ to, subject, html, replyTo, tag, attachments }: SendArgs): Promise<EmailResult> {
   const settings = await getSettings();
   const recipients = (Array.isArray(to) ? to : [to]).map((value) => value.trim()).filter((value) => value.includes("@"));
   if (!recipients.length) return { sent: false, skipped: "no-recipient" };
@@ -49,6 +60,7 @@ async function send({ to, subject, html, replyTo, tag }: SendArgs): Promise<Emai
       html,
       replyTo: replyTo || settings.brand.email,
       tags: tag ? [{ name: "type", value: tag }] : undefined,
+      attachments,
     });
     if (error) {
       console.error("[resend]", error.message);
@@ -225,13 +237,190 @@ export async function sendInquiryAcknowledgement(message: { name: string; email:
   });
 }
 
+export async function sendServiceRequestEmails(request: {
+  name: string;
+  email: string;
+  phone: string;
+  location: string;
+  budget: string;
+  description: string;
+}) {
+  const settings = await getSettings();
+  const to = process.env.REQUESTS_NOTIFY_EMAIL || settings.email.notifyAddress || settings.brand.email;
+  const notification = send({
+    to,
+    subject: `New service request · ${request.name}`,
+    html: shell(settings, "New service request", `
+      ${p(`A service request was submitted by ${strong(request.name)}.`)}
+      ${p(`${escapeHtml(request.phone)}${request.email ? ` · ${escapeHtml(request.email)}` : ""} · ${escapeHtml(request.location || "Location not provided")}`)}
+      ${p(`Budget: ${escapeHtml(request.budget || "Not specified")}`)}
+      ${p(escapeHtml(request.description).replace(/\n/g, "<br/>"))}
+      <p style="margin:16px 0 0"><a href="${escapeHtml(`${settings.seo.siteUrl}/control-room/service-requests`)}" style="display:inline-block;background:#e5242a;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;font-size:13px;font-weight:600">Open service requests</a></p>
+    `),
+    replyTo: request.email || undefined,
+    tag: "service-request-owner-alert",
+  });
+  const acknowledgement = request.email
+    ? send({
+        to: request.email,
+        subject: `We received your service request · ${settings.brand.name}`,
+        html: shell(settings, "Request received", `
+          ${p(`Hello ${escapeHtml(request.name)}, we received your service request and our team will review the details shortly.`)}
+          ${p(`We will contact you using ${escapeHtml(request.phone)}${request.location ? ` about your request in ${escapeHtml(request.location)}` : ""}.`)}
+          ${p(`If you need to add details, reply to this email or contact ${escapeHtml(settings.brand.phone)}.`)}
+        `),
+        tag: "service-request-received",
+      })
+    : Promise.resolve({ sent: false, skipped: "no-customer-email" } as EmailResult);
+  const results = await Promise.allSettled([notification, acknowledgement]);
+  logEmailResults("Service request notice", results);
+  return results;
+}
+
+export async function sendTrainingRegistrationEmails(registration: {
+  name: string;
+  email: string;
+  phone: string;
+  courseTitle: string;
+  mode: string;
+}) {
+  const settings = await getSettings();
+  const to = process.env.TRAINING_NOTIFY_EMAIL || settings.email.notifyAddress || settings.brand.email;
+  const notification = send({
+    to,
+    subject: `New training registration · ${registration.name}`,
+    html: shell(settings, "New training registration", `
+      ${p(`${strong(registration.name)} registered interest in ${strong(registration.courseTitle || "a training programme")}.`)}
+      ${p(`${escapeHtml(registration.phone)}${registration.email ? ` · ${escapeHtml(registration.email)}` : ""} · ${escapeHtml(registration.mode)}`)}
+      <p style="margin:16px 0 0"><a href="${escapeHtml(`${settings.seo.siteUrl}/control-room/training-registrations`)}" style="display:inline-block;background:#e5242a;color:#fff;text-decoration:none;padding:10px 16px;border-radius:8px;font-size:13px;font-weight:600">Open registrations</a></p>
+    `),
+    replyTo: registration.email || undefined,
+    tag: "training-registration-owner-alert",
+  });
+  const acknowledgement = registration.email
+    ? send({
+        to: registration.email,
+        subject: `Training registration received · ${settings.brand.name}`,
+        html: shell(settings, "Registration received", `
+          ${p(`Hello ${escapeHtml(registration.name)}, we received your registration interest for ${strong(registration.courseTitle || "our training programme")}.`)}
+          ${p(`Our team will contact you at ${escapeHtml(registration.phone)} with the next steps for ${escapeHtml(registration.mode)} training.`)}
+        `),
+        tag: "training-registration-received",
+      })
+    : Promise.resolve({ sent: false, skipped: "no-customer-email" } as EmailResult);
+  const results = await Promise.allSettled([notification, acknowledgement]);
+  logEmailResults("Training registration notice", results);
+  return results;
+}
+
+export async function sendCustomerReply(reply: {
+  to: string;
+  name: string;
+  subject: string;
+  body: string;
+}) {
+  const settings = await getSettings();
+  return send({
+    to: reply.to,
+    subject: reply.subject,
+    html: shell(settings, reply.subject, `
+      ${p(`Hello ${escapeHtml(reply.name)},`)}
+      ${p(escapeHtml(reply.body).replace(/\n/g, "<br/>"))}
+      ${p(`Regards,<br/>${escapeHtml(settings.brand.fullName)}`)}
+    `),
+    tag: "customer-reply",
+  });
+}
+
+export async function sendQuotationEmail(quote: {
+  reference: string;
+  clientName: string;
+  clientEmail: string;
+  total: number;
+  validUntil: string | null;
+  pdfBase64: string;
+}) {
+  const settings = await getSettings();
+  return send({
+    to: quote.clientEmail,
+    subject: `Quotation ${quote.reference} · ${settings.brand.name}`,
+    html: shell(settings, `Quotation ${quote.reference}`, `
+      ${p(`Hello ${escapeHtml(quote.clientName)}, please find your quotation attached as a PDF.`)}
+      ${p(`The total quoted amount is ${strong(formatMoney(quote.total, settings.brand))}${quote.validUntil ? `, valid until ${escapeHtml(quote.validUntil)}` : ""}.`)}
+      ${p(`Reply to this email if you have any questions or would like to discuss adjustments.`)}
+    `),
+    attachments: [{ filename: `${quote.reference}.pdf`, content: quote.pdfBase64 }],
+    tag: "quotation",
+  });
+}
+
+export async function sendSubscriberCampaignEmail(campaign: {
+  subject: string;
+  previewText: string;
+  content: {
+    title: string;
+    subtitle: string;
+    body: string;
+    footer: string;
+    ctaLabel: string;
+    backgroundColor: string;
+    textColor: string;
+    accentColor: string;
+    logoUrl: string;
+  };
+  ctaUrl: string;
+  recipient: string;
+  unsubscribeToken: string;
+}) {
+  const settings = await getSettings();
+  const siteUrl = settings.seo.siteUrl.replace(/\/+$/, "");
+  const unsubscribeUrl = `${siteUrl}/api/subscribe/unsubscribe?token=${encodeURIComponent(campaign.unsubscribeToken)}`;
+  const logo = campaign.content.logoUrl
+    ? `<img src="${escapeHtml(campaign.content.logoUrl)}" alt="" style="max-width:160px;max-height:60px;object-fit:contain;margin-bottom:18px"/>`
+    : "";
+  const cta = campaign.content.ctaLabel && campaign.ctaUrl
+    ? `<p style="margin:22px 0"><a href="${escapeHtml(campaign.ctaUrl)}" style="display:inline-block;background:${campaign.content.accentColor};color:#fff;text-decoration:none;padding:12px 20px;border-radius:6px;font-weight:700">${escapeHtml(campaign.content.ctaLabel)}</a></p>`
+    : "";
+  return send({
+    to: campaign.recipient,
+    subject: campaign.subject,
+    html: `<!doctype html><html><body style="margin:0;background:#f0f2f5;font-family:Arial,sans-serif;color:${campaign.content.textColor}">
+      <div style="display:none;max-height:0;overflow:hidden">${escapeHtml(campaign.previewText)}</div>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0f2f5;padding:32px 12px">
+        <tr><td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;border-radius:12px;overflow:hidden;background:${campaign.content.backgroundColor}">
+            <tr><td style="padding:42px 38px">
+              ${logo}
+              <p style="margin:0 0 12px;color:${campaign.content.accentColor};font-size:11px;letter-spacing:2px;text-transform:uppercase">${escapeHtml(settings.brand.name)}</p>
+              <h1 style="margin:0 0 14px;font-size:30px;line-height:1.2;color:${campaign.content.textColor}">${escapeHtml(campaign.content.title)}</h1>
+              <p style="margin:0 0 24px;font-size:16px;line-height:1.6;opacity:.8">${escapeHtml(campaign.content.subtitle)}</p>
+              <div style="font-size:15px;line-height:1.8;white-space:pre-wrap">${escapeHtml(campaign.content.body)}</div>
+              ${cta}
+              <p style="margin:32px 0 0;padding-top:20px;border-top:1px solid #d5d9de;font-size:12px;line-height:1.7;opacity:.75">${escapeHtml(campaign.content.footer)}</p>
+            </td></tr>
+            <tr><td style="padding:18px 38px;border-top:1px solid #d5d9de;font-size:11px;opacity:.7">
+              ${escapeHtml(settings.brand.fullName)} · ${escapeHtml(settings.brand.email)}<br/>
+              <a href="${escapeHtml(unsubscribeUrl)}" style="color:${campaign.content.accentColor}">Unsubscribe from these emails</a>
+            </td></tr>
+          </table>
+        </td></tr>
+      </table>
+    </body></html>`,
+    replyTo: settings.brand.email,
+    tag: "subscriber-campaign",
+  });
+}
+
 /* ------------------------------------------------------------- subscribers */
 
-export async function sendSubscriptionWelcome(email: string, source = "website") {
+export async function sendSubscriptionWelcome(email: string, source = "website", unsubscribeToken = "") {
   const settings = await getSettings();
+  const unsubscribeUrl = unsubscribeToken
+    ? `${settings.seo.siteUrl.replace(/\/+$/, "")}/api/subscribe/unsubscribe?token=${encodeURIComponent(unsubscribeToken)}`
+    : "";
   const body = `
     ${p(`You are on the list. We will send occasional notes about new equipment, training intakes and maintenance tips.`)}
-    ${p(`No spam, and you can reply to any email to ask us to remove you.`)}
+    ${p(`You can unsubscribe from marketing emails any time using this link: ${unsubscribeUrl ? `<a href="${escapeHtml(unsubscribeUrl)}" style="color:#5ec8ff">unsubscribe</a>` : "reply to this email"}.`)}
     ${p(`Need something sooner? WhatsApp ${escapeHtml(settings.brand.phone)} or browse the store at ${escapeHtml(`${settings.seo.siteUrl}/shop`)}.`)}
   `;
   return send({

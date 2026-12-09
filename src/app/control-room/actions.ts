@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { and, eq, sql } from "drizzle-orm";
@@ -7,6 +8,7 @@ import { db } from "@/db";
 import {
   categories,
   customers,
+  customerReplies,
   messages,
   orderItems,
   orderStatusHistory,
@@ -23,13 +25,24 @@ import {
   testimonials,
   trainingCourses,
   trainingRegistrations,
+  trainingCertificates,
+  designTemplates,
+  quotes,
+  emailCampaigns,
 } from "@/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { saveSettingSection, type SiteSettings } from "@/lib/settings";
 import { parseList, slugify } from "@/lib/utils";
-import { sendOrderStatusEmail } from "@/lib/email";
+import { defaultDesign, designConfigSchema, isDesignTheme, isDesignType } from "@/lib/designs";
+import { sendCustomerReply, sendOrderStatusEmail } from "@/lib/email";
+import { z } from "zod";
 
 /* ------------------------------------------------------------------ utils */
+
+const galleryImagesSchema = z.array(z.object({
+  url: z.string().trim().max(1000),
+  caption: z.string().trim().max(300),
+})).max(100);
 
 function str(formData: FormData, key: string) {
   return String(formData.get(key) ?? "").trim();
@@ -316,21 +329,26 @@ export async function saveResourceAction(formData: FormData) {
         break;
       }
       case "training-registrations": {
-        if (!id) fail(back, "Registration not found.");
-        await db
-          .update(trainingRegistrations)
-          .set({
-            name: str(formData, "name"),
-            phone: str(formData, "phone"),
-            email: str(formData, "email"),
-            courseId: uuid(formData, "courseId"),
-            mode: str(formData, "mode") || "online",
-            message: str(formData, "message"),
-            status: str(formData, "status") || "new",
-            adminNotes: str(formData, "adminNotes"),
-            updatedAt: new Date(),
-          })
-          .where(eq(trainingRegistrations.id, id));
+        const name = str(formData, "name");
+        const phone = str(formData, "phone");
+        const status = str(formData, "status") || "new";
+        if (!name || !phone) fail(back, "Learner name and phone are required.");
+        const values = {
+          name,
+          phone,
+          email: str(formData, "email"),
+          courseId: uuid(formData, "courseId"),
+          mode: str(formData, "mode") || "online",
+          message: str(formData, "message"),
+          status,
+          adminNotes: str(formData, "adminNotes"),
+          updatedAt: new Date(),
+        };
+        const result = id
+          ? await db.update(trainingRegistrations).set(values).where(eq(trainingRegistrations.id, id)).returning({ id: trainingRegistrations.id })
+          : await db.insert(trainingRegistrations).values(values).returning({ id: trainingRegistrations.id });
+        savedId = result[0]?.id ?? null;
+        if (savedId && status === "completed") await createTrainingCertificate(savedId);
         break;
       }
       case "customers": {
@@ -579,12 +597,20 @@ export async function saveSettingsAction(formData: FormData) {
       }
       case "gallery": {
         ["eyebrow", "title", "intro"].forEach(assign);
-        value.images = lines(formData, "images")
-          .map((line) => {
-            const [url, caption] = line.split("|");
-            return { url: (url ?? "").trim(), caption: (caption ?? "").trim() };
-          })
-          .filter((image) => image.url);
+        const rawImages = str(formData, "images");
+        try {
+          const parsed = galleryImagesSchema.safeParse(JSON.parse(rawImages));
+          if (!parsed.success) fail(back, "Check the gallery photo URLs and captions.");
+          value.images = parsed.data.filter((image) => image.url);
+        } catch (error) {
+          if (isRedirectError(error)) throw error;
+          value.images = lines(formData, "images")
+            .map((line) => {
+              const [url, caption] = line.split("|");
+              return { url: (url ?? "").trim(), caption: (caption ?? "").trim() };
+            })
+            .filter((image) => image.url);
+        }
         break;
       }
       case "email": {
@@ -642,6 +668,319 @@ export async function saveSettingsAction(formData: FormData) {
     if (isRedirectError(error)) throw error;
     fail(back, "Could not save settings.");
   }
+}
+
+export async function saveDesignTemplateAction(formData: FormData) {
+  await requireAdmin();
+  const typeValue = str(formData, "type");
+  const themeValue = str(formData, "theme");
+  const name = str(formData, "name");
+  const templateIdValue = str(formData, "templateId");
+  const designBack = `/control-room/designs?type=${encodeURIComponent(typeValue)}`;
+  const failDesign = (message: string): never => redirect(`${designBack}&error=${encodeURIComponent(message)}`);
+  if (!isDesignType(typeValue) || !isDesignTheme(themeValue) || !name) {
+    fail("/control-room/designs", "Choose a design type, theme, and template name.");
+  }
+  if (name.length > 100) failDesign("Template names must be 100 characters or fewer.");
+  const templateId = templateIdValue ? uuid(formData, "templateId") : null;
+  if (templateIdValue && !templateId) failDesign("Invalid template.");
+
+  let rawDesign: unknown;
+  try {
+    rawDesign = JSON.parse(str(formData, "design"));
+  } catch {
+    failDesign("The design could not be read. Please try saving again.");
+  }
+  const parsed = designConfigSchema.safeParse(rawDesign);
+  if (!parsed.success) return failDesign("Some design fields are invalid. Review the template and try again.");
+  const design = parsed.data;
+
+  try {
+    if (templateId) {
+      const updated = await db
+        .update(designTemplates)
+        .set({ name, theme: themeValue, design, updatedAt: new Date() })
+        .where(and(eq(designTemplates.id, templateId), eq(designTemplates.type, typeValue)))
+        .returning({ id: designTemplates.id });
+      if (!updated.length) failDesign("Template not found.");
+    } else {
+      await db.insert(designTemplates).values({
+        type: typeValue,
+        name,
+        theme: themeValue,
+        design,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+    revalidatePath("/control-room/designs");
+    redirect(`${designBack}&saved=1`);
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    failDesign("Could not save this template. Check whether another template already has that name.");
+  }
+}
+
+export async function saveQuoteAction(formData: FormData) {
+  const admin = await requireAdmin();
+  const quoteIdValue = str(formData, "quoteId");
+  const quoteId = quoteIdValue ? uuid(formData, "quoteId") : null;
+  const clientName = str(formData, "clientName");
+  const clientEmail = str(formData, "clientEmail").toLowerCase();
+  const sourceType = str(formData, "sourceType") || "manual";
+  const sourceIdValue = str(formData, "sourceId");
+  const templateIdValue = str(formData, "templateId");
+  const back = quoteId ? `/control-room/quotes/${quoteId}` : "/control-room/quotes/new";
+  if (quoteIdValue && !quoteId) fail("/control-room/quotes", "Invalid quotation.");
+  const existingQuote = quoteId
+    ? (await db.select().from(quotes).where(eq(quotes.id, quoteId)).limit(1))[0]
+    : undefined;
+  if (quoteId && !existingQuote) fail("/control-room/quotes", "Quotation not found.");
+  if (!clientName || clientName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
+    fail(back, "Enter a client name and valid email address.");
+  }
+  if (clientEmail.length > 180 || str(formData, "companyName").length > 160 || str(formData, "clientPhone").length > 40 ||
+    str(formData, "terms").length > 3000 || str(formData, "notes").length > 3000) {
+    fail(back, "One or more quotation fields are too long.");
+  }
+  if (!["manual", "messages", "service-requests"].includes(sourceType)) fail(back, "Invalid quotation source.");
+  const sourceId = sourceIdValue ? uuid(formData, "sourceId") : null;
+  if (sourceIdValue && !sourceId) fail(back, "Invalid source record.");
+  if ((sourceType === "manual") !== !sourceId) fail(back, "Select a valid inquiry or service request as the source.");
+  if (sourceType === "messages" && sourceId && !(await db.select({ id: messages.id }).from(messages).where(eq(messages.id, sourceId)).limit(1))[0]) {
+    fail(back, "The selected inquiry no longer exists.");
+  }
+  if (sourceType === "service-requests" && sourceId && !(await db.select({ id: serviceRequests.id }).from(serviceRequests).where(eq(serviceRequests.id, sourceId)).limit(1))[0]) {
+    fail(back, "The selected service request no longer exists.");
+  }
+
+  const parsedItems = lines(formData, "items").map((line) => {
+    const [description, quantityRaw, priceRaw, ...extra] = line.split("|").map((part) => part.trim());
+    const quantity = Number(quantityRaw);
+    const unitPrice = Number(priceRaw);
+    if (!description || description.length > 200 || extra.length || !/^\d+$/.test(quantityRaw ?? "") || !/^\d+$/.test(priceRaw ?? "") ||
+      !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 10000 ||
+      !Number.isSafeInteger(unitPrice) || unitPrice < 0 || !Number.isSafeInteger(quantity * unitPrice)) {
+      return null;
+    }
+    return { description, quantity, unitPrice };
+  });
+  if (!parsedItems.length || parsedItems.length > 30 || parsedItems.some((item) => item === null)) {
+    fail(back, "Add 1–30 valid line items using Description | Quantity | Unit price.");
+  }
+  const items = parsedItems.filter((item): item is NonNullable<typeof item> => item !== null);
+  const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  const discountRaw = str(formData, "discount") || "0";
+  const taxRaw = str(formData, "tax") || "0";
+  const discount = Number(discountRaw);
+  const tax = Number(taxRaw);
+  if (!Number.isSafeInteger(subtotal) || !/^\d+$/.test(discountRaw) || !/^\d+$/.test(taxRaw) ||
+    !Number.isSafeInteger(discount) || !Number.isSafeInteger(tax) ||
+    discount > subtotal || !Number.isSafeInteger(subtotal - discount + tax)) {
+    fail(back, "Discount and tax must be whole UGX amounts; discount cannot exceed the subtotal.");
+  }
+  const validUntilRaw = str(formData, "validUntil");
+  const validUntil = validUntilRaw ? dateValue(formData, "validUntil") : null;
+  if (validUntilRaw && !validUntil) fail(back, "Enter a valid quotation expiry date.");
+
+  let theme = "modern-corporate";
+  let design = defaultDesign("quote", "modern-corporate");
+  if (templateIdValue) {
+    const templateId = uuid(formData, "templateId");
+    const template = templateId
+      ? (await db.select().from(designTemplates).where(and(eq(designTemplates.id, templateId), eq(designTemplates.type, "quote"))).limit(1))[0]
+      : undefined;
+    if (!template || !isDesignTheme(template.theme)) fail(back, "Choose a valid quotation design template.");
+    const parsedDesign = designConfigSchema.safeParse(template.design);
+    if (!parsedDesign.success) fail(back, "The selected design template is invalid.");
+    theme = template.theme;
+    design = parsedDesign.data;
+  } else if (existingQuote) {
+    const savedTheme = isDesignTheme(existingQuote.theme) ? existingQuote.theme : "modern-corporate";
+    const savedDesign = designConfigSchema.safeParse(existingQuote.design);
+    theme = savedTheme;
+    design = savedDesign.success ? savedDesign.data : defaultDesign("quote", savedTheme);
+  }
+
+  try {
+    const quoteValues = {
+      clientName,
+      companyName: str(formData, "companyName"),
+      clientEmail,
+      clientPhone: str(formData, "clientPhone"),
+      sourceType: existingQuote?.sourceType ?? sourceType,
+      sourceId: existingQuote?.sourceId ?? sourceId,
+      items,
+      subtotal,
+      discount,
+      tax,
+      total: subtotal - discount + tax,
+      validUntil,
+      terms: str(formData, "terms"),
+      notes: str(formData, "notes"),
+      theme,
+      design,
+      status: "draft",
+      updatedAt: new Date(),
+    };
+    const inserted = quoteId
+      ? await db.update(quotes).set(quoteValues).where(eq(quotes.id, quoteId)).returning({ id: quotes.id })
+      : await db.insert(quotes).values({
+          ...quoteValues,
+          reference: `QT-${new Date().getFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
+          createdBy: admin.id,
+        }).returning({ id: quotes.id });
+    const id = inserted[0]?.id;
+    if (!id) throw new Error("Quotation was not created.");
+    revalidatePath("/control-room/quotes");
+    redirect(`/control-room/quotes/${id}`);
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    console.error("[admin-quote] Could not create quotation:", error);
+    fail(back, "Could not save this quotation. Check the client email and try again.");
+  }
+}
+
+export async function saveCampaignAction(formData: FormData) {
+  const admin = await requireAdmin();
+  const campaignIdValue = str(formData, "campaignId");
+  const campaignId = campaignIdValue ? uuid(formData, "campaignId") : null;
+  const name = str(formData, "name");
+  const subject = str(formData, "subject");
+  const previewText = str(formData, "previewText");
+  const templateIdValue = str(formData, "templateId");
+  const back = campaignId ? `/control-room/campaigns/${campaignId}/edit` : "/control-room/campaigns/new";
+  if (campaignIdValue && !campaignId) fail("/control-room/campaigns", "Invalid campaign.");
+  if (!name || name.length > 120 || !subject || subject.length > 180 || previewText.length > 180) {
+    fail(back, "Enter a campaign name and subject, with preview text no longer than 180 characters.");
+  }
+  const existing = campaignId
+    ? (await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, campaignId)).limit(1))[0]
+    : undefined;
+  if (campaignId && !existing) fail("/control-room/campaigns", "Campaign not found.");
+  if (existing && existing.status !== "draft") fail(`/control-room/campaigns/${campaignId}`, "Only draft campaigns can be edited.");
+
+  let contentData: unknown;
+  try {
+    contentData = JSON.parse(str(formData, "content"));
+  } catch {
+    fail(back, "The email design could not be read. Try saving again.");
+  }
+  if (!contentData || typeof contentData !== "object" || Array.isArray(contentData) || !("design" in contentData)) {
+    fail(back, "The email design is invalid.");
+  }
+  let designResult = designConfigSchema.safeParse(contentData.design);
+  let theme = "modern-corporate";
+  if (templateIdValue) {
+    const templateId = uuid(formData, "templateId");
+    const template = templateId
+      ? (await db.select().from(designTemplates).where(and(eq(designTemplates.id, templateId), eq(designTemplates.type, "campaign"))).limit(1))[0]
+      : undefined;
+    if (!template || !isDesignTheme(template.theme)) fail(back, "Choose a valid email design template.");
+    designResult = designConfigSchema.safeParse(template.design);
+    if (!designResult.success) fail(back, "The selected email design is invalid.");
+    theme = template.theme;
+  } else if (existing) {
+    theme = isDesignTheme(existing.theme) ? existing.theme : theme;
+  }
+  if (!designResult.success) fail(back, "Review the email design fields and try again.");
+  const ctaUrl = str(formData, "ctaUrl");
+  if (ctaUrl && !/^https?:\/\/[^\s]+$/i.test(ctaUrl) && !(ctaUrl.startsWith("/") && !ctaUrl.startsWith("//"))) {
+    fail(back, "Button destination must be a full HTTP(S) URL or a site-relative path.");
+  }
+  const content = { design: designResult.data, ctaUrl };
+
+  try {
+    const result = campaignId
+      ? await db.update(emailCampaigns).set({
+          name, subject, previewText, content, theme, status: "draft", updatedAt: new Date(),
+        }).where(eq(emailCampaigns.id, campaignId)).returning({ id: emailCampaigns.id })
+      : await db.insert(emailCampaigns).values({
+          name, subject, previewText, content, theme, createdBy: admin.id, status: "draft",
+        }).returning({ id: emailCampaigns.id });
+    const id = result[0]?.id;
+    if (!id) throw new Error("Campaign was not saved.");
+    revalidatePath("/control-room/campaigns");
+    redirect(`/control-room/campaigns/${id}`);
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    console.error("[admin-campaign] Could not save campaign:", error);
+    fail(back, "Could not save this campaign.");
+  }
+}
+
+async function createTrainingCertificate(registrationId: string) {
+  const registration = (await db.select().from(trainingRegistrations).where(eq(trainingRegistrations.id, registrationId)).limit(1))[0];
+  if (!registration || registration.status !== "completed") return;
+  const existing = (await db
+    .select({ id: trainingCertificates.id })
+    .from(trainingCertificates)
+    .where(eq(trainingCertificates.registrationId, registrationId))
+    .limit(1))[0];
+  if (existing) return;
+
+  const course = registration.courseId
+    ? (await db.select({ title: trainingCourses.title }).from(trainingCourses).where(eq(trainingCourses.id, registration.courseId)).limit(1))[0]
+    : undefined;
+  const template = (await db
+    .select({ theme: designTemplates.theme, design: designTemplates.design })
+    .from(designTemplates)
+    .where(eq(designTemplates.type, "certificate"))
+    .orderBy(sql`${designTemplates.updatedAt} desc`)
+    .limit(1))[0];
+  const theme = template && isDesignTheme(template.theme) ? template.theme : "elegant-minimal";
+  const templateDesign = template ? designConfigSchema.safeParse(template.design) : null;
+  const design = templateDesign?.success ? templateDesign.data : defaultDesign("certificate", theme);
+  const year = new Date().getFullYear();
+
+  await db.insert(trainingCertificates).values({
+    registrationId,
+    certificateNumber: `CERT-${year}-${registrationId.slice(0, 8).toUpperCase()}`,
+    studentName: registration.name,
+    courseTitle: course?.title ?? "Training programme",
+    completedOn: new Date().toISOString().slice(0, 10),
+    theme,
+    design,
+  }).onConflictDoNothing({ target: trainingCertificates.registrationId });
+}
+
+export async function sendCustomerReplyAction(formData: FormData) {
+  await requireAdmin();
+  const resource = str(formData, "resource");
+  const id = uuid(formData, "id");
+  const subject = str(formData, "subject");
+  const body = str(formData, "body");
+  const back = `/control-room/${resource}?edit=${id ?? ""}`;
+  if (!id || !["messages", "service-requests"].includes(resource)) fail("/control-room", "Choose a valid inquiry or service request.");
+  if (!subject || subject.length > 160 || !body || body.length > 5000) fail(back, "Enter a subject and a reply of no more than 5,000 characters.");
+
+  const inquiry = resource === "messages"
+    ? (await db.select().from(messages).where(eq(messages.id, id)).limit(1))[0]
+    : undefined;
+  const serviceRequest = resource === "service-requests"
+    ? (await db.select().from(serviceRequests).where(eq(serviceRequests.id, id)).limit(1))[0]
+    : undefined;
+  const recipientEmail = inquiry?.email ?? serviceRequest?.email ?? "";
+  const recipientName = inquiry?.name ?? serviceRequest?.name ?? "";
+  if (!recipientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) fail(back, "This client has no valid email address for a reply.");
+
+  const result = await sendCustomerReply({ to: recipientEmail, name: recipientName, subject, body });
+  if (!result.sent) {
+    console.error("[admin-reply] Email was not sent:", result.error ?? result.skipped ?? "unknown error");
+    fail(back, "The email could not be sent. Check Resend configuration and try again.");
+  }
+
+  await db.insert(customerReplies).values({
+    inquiryId: inquiry?.id ?? null,
+    serviceRequestId: serviceRequest?.id ?? null,
+    recipientEmail,
+    subject,
+    body,
+  });
+  if (inquiry) await db.update(messages).set({ status: "contacted", updatedAt: new Date() }).where(eq(messages.id, inquiry.id));
+  if (serviceRequest) await db.update(serviceRequests).set({ status: "contacted", updatedAt: new Date() }).where(eq(serviceRequests.id, serviceRequest.id));
+  revalidatePath(`/control-room/${resource}`);
+  redirect(`${back}&replied=1`);
 }
 
 export async function clearPaymentProofAction(formData: FormData) {

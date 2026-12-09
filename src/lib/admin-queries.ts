@@ -3,6 +3,7 @@ import { db } from "@/db";
 import {
   categories,
   customers,
+  customerReplies,
   messages,
   orderItems,
   orderStatusHistory,
@@ -18,7 +19,9 @@ import {
   testimonials,
   trainingCourses,
   trainingRegistrations,
+  designTemplates,
 } from "@/db/schema";
+import { designConfigSchema, isDesignTheme } from "@/lib/designs";
 
 export type AdminRow = Record<string, unknown>;
 
@@ -179,6 +182,30 @@ export async function getEditValues(resource: string, id: string): Promise<Recor
   } catch {
     return null;
   }
+}
+
+export async function getCustomerReplies(resource: "messages" | "service-requests", id: string) {
+  const clause = resource === "messages"
+    ? eq(customerReplies.inquiryId, id)
+    : eq(customerReplies.serviceRequestId, id);
+  return db.select().from(customerReplies).where(clause).orderBy(desc(customerReplies.sentAt)).limit(50);
+}
+
+export async function listCampaignTemplates() {
+  const rows = await db.select({
+    id: designTemplates.id,
+    name: designTemplates.name,
+    theme: designTemplates.theme,
+    design: designTemplates.design,
+  }).from(designTemplates).where(eq(designTemplates.type, "campaign")).orderBy(asc(designTemplates.name));
+  return rows.flatMap((row) => {
+    const design = designConfigSchema.safeParse(row.design);
+    if (!design.success || !isDesignTheme(row.theme)) {
+      console.error(`[admin-campaign] Ignoring invalid campaign template ${row.id}.`);
+      return [];
+    }
+    return [{ id: row.id, name: row.name, theme: row.theme, design: design.data }];
+  });
 }
 
 export async function getFormOptions() {

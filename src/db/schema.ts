@@ -8,6 +8,7 @@
  */
 import {
   boolean,
+  check,
   date,
   index,
   integer,
@@ -19,6 +20,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -294,6 +296,38 @@ export const orderStatusHistory = pgTable(
   (table) => [index("order_status_history_order_idx").on(table.orderId)],
 );
 
+export const quotes = pgTable(
+  "quotes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    reference: text("reference").notNull(),
+    clientName: text("client_name").notNull(),
+    companyName: text("company_name").notNull().default(""),
+    clientEmail: text("client_email").notNull(),
+    clientPhone: text("client_phone").notNull().default(""),
+    sourceType: text("source_type").notNull().default("manual"),
+    sourceId: uuid("source_id"),
+    items: jsonb("items").$type<{ description: string; quantity: number; unitPrice: number }[]>().notNull().default([]),
+    subtotal: integer("subtotal").notNull().default(0),
+    discount: integer("discount").notNull().default(0),
+    tax: integer("tax").notNull().default(0),
+    total: integer("total").notNull().default(0),
+    validUntil: date("valid_until"),
+    status: text("status").notNull().default("draft"),
+    terms: text("terms").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    theme: text("theme").notNull().default("modern-corporate"),
+    design: jsonb("design").$type<Record<string, unknown>>().notNull().default({}),
+    createdBy: uuid("created_by").references(() => profiles.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("quotes_reference_uq").on(table.reference),
+    index("quotes_status_idx").on(table.status),
+    index("quotes_client_email_idx").on(table.clientEmail),
+  ],
+);
+
 /* ------------------------------------------------------------ engagement --- */
 
 export const testimonials = pgTable("testimonials", {
@@ -321,6 +355,24 @@ export const messages = pgTable(
     ...timestamps,
   },
   (table) => [index("messages_status_idx").on(table.status)],
+);
+
+export const customerReplies = pgTable(
+  "customer_replies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    inquiryId: uuid("inquiry_id").references(() => messages.id, { onDelete: "cascade" }),
+    serviceRequestId: uuid("service_request_id").references(() => serviceRequests.id, { onDelete: "cascade" }),
+    recipientEmail: text("recipient_email").notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("customer_replies_inquiry_idx").on(table.inquiryId),
+    index("customer_replies_service_request_idx").on(table.serviceRequestId),
+    check("customer_replies_single_target_chk", sql`num_nonnulls(${table.inquiryId}, ${table.serviceRequestId}) = 1`),
+  ],
 );
 
 export const trainingCourses = pgTable(
@@ -365,6 +417,29 @@ export const trainingRegistrations = pgTable(
   (table) => [index("training_registrations_status_idx").on(table.status)],
 );
 
+export const trainingCertificates = pgTable(
+  "training_certificates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    registrationId: uuid("registration_id")
+      .notNull()
+      .references(() => trainingRegistrations.id, { onDelete: "cascade" }),
+    certificateNumber: text("certificate_number").notNull(),
+    studentName: text("student_name").notNull(),
+    courseTitle: text("course_title").notNull(),
+    completedOn: date("completed_on").notNull(),
+    verificationCode: uuid("verification_code").notNull().defaultRandom(),
+    theme: text("theme").notNull().default("elegant-minimal"),
+    design: jsonb("design").$type<Record<string, unknown>>().notNull().default({}),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("training_certificates_registration_uq").on(table.registrationId),
+    uniqueIndex("training_certificates_number_uq").on(table.certificateNumber),
+    uniqueIndex("training_certificates_verification_uq").on(table.verificationCode),
+  ],
+);
+
 export const faqs = pgTable(
   "faqs",
   {
@@ -400,11 +475,67 @@ export const subscribers = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     email: text("email").notNull(),
+    unsubscribeToken: uuid("unsubscribe_token").notNull().defaultRandom(),
     source: text("source").notNull().default("website"),
     isActive: boolean("is_active").notNull().default(true),
     ...timestamps,
   },
-  (table) => [uniqueIndex("subscribers_email_uq").on(table.email)],
+  (table) => [
+    uniqueIndex("subscribers_email_uq").on(table.email),
+    uniqueIndex("subscribers_unsubscribe_token_uq").on(table.unsubscribeToken),
+  ],
+);
+
+export const designTemplates = pgTable(
+  "design_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: text("type").notNull(),
+    name: text("name").notNull(),
+    theme: text("theme").notNull(),
+    design: jsonb("design").$type<Record<string, unknown>>().notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("design_templates_type_name_uq").on(table.type, table.name),
+    index("design_templates_type_idx").on(table.type),
+  ],
+);
+
+export const emailCampaigns = pgTable(
+  "email_campaigns",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    subject: text("subject").notNull(),
+    previewText: text("preview_text").notNull().default(""),
+    content: jsonb("content").$type<Record<string, unknown>>().notNull(),
+    theme: text("theme").notNull().default("modern-corporate"),
+    status: text("status").notNull().default("draft"),
+    recipientCount: integer("recipient_count").notNull().default(0),
+    sentCount: integer("sent_count").notNull().default(0),
+    createdBy: uuid("created_by").references(() => profiles.id, { onDelete: "set null" }),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [index("email_campaigns_status_idx").on(table.status)],
+);
+
+export const emailCampaignDeliveries = pgTable(
+  "email_campaign_deliveries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    campaignId: uuid("campaign_id").notNull().references(() => emailCampaigns.id, { onDelete: "cascade" }),
+    subscriberId: uuid("subscriber_id").notNull().references(() => subscribers.id, { onDelete: "cascade" }),
+    status: text("status").notNull().default("pending"),
+    error: text("error").notNull().default(""),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("email_campaign_deliveries_campaign_subscriber_uq").on(table.campaignId, table.subscriberId),
+    index("email_campaign_deliveries_campaign_idx").on(table.campaignId),
+  ],
 );
 
 export const siteSettings = pgTable("site_settings", {

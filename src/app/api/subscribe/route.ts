@@ -29,16 +29,26 @@ export async function POST(request: Request) {
   }
 
   try {
-    await db
+    const [subscriber] = await db
       .insert(subscribers)
       .values({ email: parsed.data.email.toLowerCase(), source: parsed.data.source ?? "website" })
       .onConflictDoUpdate({
         target: subscribers.email,
         set: { isActive: true, updatedAt: new Date() },
-      });
-    await sendSubscriptionWelcome(parsed.data.email.toLowerCase(), parsed.data.source ?? "website").catch(() => undefined);
+      })
+      .returning({ unsubscribeToken: subscribers.unsubscribeToken });
+    const result = await sendSubscriptionWelcome(
+      parsed.data.email.toLowerCase(),
+      parsed.data.source ?? "website",
+      subscriber?.unsubscribeToken ?? "",
+    ).catch((error) => {
+      console.error("[subscribe] Welcome email could not be sent:", error);
+      return null;
+    });
+    if (result && !result.sent) console.error("[subscribe] Welcome email was not sent:", result.error ?? result.skipped ?? "unknown error");
     return Response.json({ ok: true });
-  } catch {
+  } catch (error) {
+    console.error("[subscribe] Could not store subscriber:", error);
     return Response.json({ ok: false, error: "We could not save that email. Please try again." }, { status: 500 });
   }
 }

@@ -6,6 +6,7 @@ import { requireAdmin } from "@/lib/auth";
 import { saveSettingsAction } from "@/app/control-room/actions";
 import { changePasswordAction } from "@/lib/auth-actions";
 import { ImageField } from "@/components/admin/fields";
+import { GalleryEditor } from "@/components/admin/gallery-editor";
 
 export const dynamic = "force-dynamic";
 
@@ -305,28 +306,21 @@ export default async function AdminSettingsPage({
       {activeTab === "gallery" ? (
         <Section
           title="Field work photo gallery"
-          description="Photos shown at /gallery. One image per line as URL | caption. Upload a file first, then paste the URL it returns."
+          description="Upload gallery images, add optional captions, and arrange the order shown at /gallery."
           section="gallery"
           tab={activeTab}
         >
           <Field name="eyebrow" label="Eyebrow" defaultValue={settings.gallery.eyebrow} />
           <Field name="title" label="Title" defaultValue={settings.gallery.title} />
           <Field name="intro" label="Intro" defaultValue={settings.gallery.intro} full textarea />
-          <Field
-            name="images"
-            label="Images (URL | caption)"
-            defaultValue={settings.gallery.images.map((image) => `${image.url} | ${image.caption}`).join("\n")}
-            full
-            textarea
-            help="Order here is the order on the page. Leave the caption blank to hide it."
-          />
+          <GalleryEditor initialImages={settings.gallery.images} />
         </Section>
       ) : null}
 
       {activeTab === "email" ? (
         <Section
           title="Email delivery with Resend"
-          description="Order confirmations and inquiry notifications are delivered with Resend. The API key lives only in the environment variables, never in the database."
+          description="Order, inquiry, service-request, training and campaign emails are delivered with Resend. The API key lives only in environment variables, never in the database."
           section="email"
           tab={activeTab}
         >

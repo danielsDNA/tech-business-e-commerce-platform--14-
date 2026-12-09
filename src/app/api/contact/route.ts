@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       message: parsed.data.message,
       status: "new",
     });
-    await Promise.allSettled([
+    const emailResults = await Promise.allSettled([
       sendInquiryNotification({
         name: parsed.data.name,
         email: parsed.data.email,
@@ -56,8 +56,15 @@ export async function POST(request: Request) {
         subject: parsed.data.subject || "Website inquiry",
       }),
     ]);
+    emailResults.forEach((result) => {
+      if (result.status === "rejected") console.error("[contact] Inquiry email failed:", result.reason);
+      else if (!result.value.sent && result.value.skipped !== "disabled" && result.value.skipped !== "no-email") {
+        console.error("[contact] Inquiry email was not sent:", result.value.error ?? result.value.skipped ?? "unknown error");
+      }
+    });
     return Response.json({ ok: true });
-  } catch {
+  } catch (error) {
+    console.error("[contact] Could not save inquiry:", error);
     return Response.json({ ok: false, error: "We could not save your message. Please email us directly." }, { status: 500 });
   }
 }

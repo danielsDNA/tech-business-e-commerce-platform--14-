@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { serviceRequests } from "@/db/schema";
 import { clientKey, rateLimit } from "@/lib/rate-limit";
+import { sendServiceRequestEmails } from "@/lib/email";
 
 const schema = z.object({
   serviceId: z.string().uuid().optional().or(z.literal("")),
@@ -50,8 +51,12 @@ export async function POST(request: Request) {
       description: data.description,
       status: "new",
     });
+    await sendServiceRequestEmails({ ...data, email: data.email ?? "" }).catch((error) => {
+      console.error("[email] Could not send service request notices:", error);
+    });
     return Response.json({ ok: true });
-  } catch {
+  } catch (error) {
+    console.error("[service-request] Could not save request:", error);
     return Response.json({ ok: false, error: "We could not save your request. Please call or WhatsApp us." }, { status: 500 });
   }
 }
